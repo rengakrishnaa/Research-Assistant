@@ -1,6 +1,7 @@
 """Model configuration and lazy embedding initialization."""
 import os
 from functools import lru_cache
+from threading import Lock
 
 from dotenv import load_dotenv
 
@@ -39,9 +40,31 @@ def get_llm(use_local: bool = True):
     ) | StrOutputParser()
 
 
+_embedding_lock = Lock()
+
+
+class MiniLMEmbeddings:
+    """Adapt Chroma's CPU ONNX encoder to the LangChain interface."""
+
+    def __init__(self):
+        from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
+
+        self.encoder = ONNXMiniLM_L6_V2(preferred_providers=["CPUExecutionProvider"])
+
+    def embed_documents(self, texts):
+        with _embedding_lock:
+            return [vector.tolist() for vector in self.encoder(texts)]
+
+    def embed_query(self, text):
+        return self.embed_documents([text])[0]
+
+
 @lru_cache(maxsize=1)
 def get_embeddings():
-    """Share one CPU embedding model across requests."""
+    """Use the lightweight CPU encoder unless a custom model is configured."""
+    if os.getenv("EMBEDDING_BACKEND") != "huggingface" and not os.getenv("EMBEDDING_MODEL"):
+        return MiniLMEmbeddings()
+
     from langchain_huggingface import HuggingFaceEmbeddings
 
     return HuggingFaceEmbeddings(

@@ -1,63 +1,83 @@
----
-title: Research Paper Assistant
-emoji: 📚
-colorFrom: blue
-colorTo: purple
-sdk: streamlit
-sdk_version: 1.38.0
-python_version: "3.12"
-app_file: app/main.py
-pinned: false
----
-
 # Research Paper Assistant
 
-Upload academic PDFs, ask questions about their findings, compare papers, and inspect the excerpts that support generated answers.
+A Python and Streamlit application that lets readers upload academic papers, retrieve relevant passages, and generate answers with page-level citations.
+
+## Features
+
+- Search across multiple uploaded PDFs with semantic similarity.
+- Generate grounded answers with Groq or Ollama and inspect supporting excerpts.
+- Explore retrieval without a model API key using Evidence search.
+- Try the included fictional research note; its illustrative data is clearly labeled.
+- Keep each browser session's paper library private.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    PDF[PDF documents] --> Parse[pypdf extraction]
+    Parse --> Split[Text chunking]
+    Split --> Embed[MiniLM embeddings]
+    Embed --> DB[(ChromaDB)]
+    Q[User question] --> Search[Semantic search]
+    DB --> Search
+    Search --> Rank[Page-diverse ranking]
+    Rank --> LLM[Groq or Ollama]
+    LLM --> Answer[Answer and page citations]
+    Rank --> Evidence[Evidence search]
+```
+
+Streamlit handles all UI and session state. LangChain splits and retrieves document chunks, ChromaDB stores vectors and page metadata, and MiniLM produces CPU embeddings using ONNX Runtime. The default ONNX encoder avoids installing the much larger PyTorch runtime for a lightweight deployment. Groq or Ollama generate text from the retrieved excerpts.
 
 ## Run locally
 
-Use Python 3.11 or 3.12.
+Use Python 3.12.
 
 ```bash
 python -m venv .venv
 ```
 
-Activate the environment (`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` on Linux/macOS), then install dependencies.
+Activate the environment (`.venv\Scripts\activate` on Windows or `source .venv/bin/activate` on Linux/macOS), then install and run:
 
 ```bash
 python -m pip install -r requirements.txt
 python run.py
 ```
 
-Streamlit prints the local URL when it starts. The first PDF indexing request downloads the sentence-transformer model and may take a few minutes.
+The first indexing request downloads the MiniLM embedding model. Evidence search works without AI credentials.
 
-## Configure an AI provider
+### Enable AI answers
 
-Copy `.env.example` to `.env` and configure either provider.
+Copy `.env.example` to `.env` and configure a provider.
 
-- **Ollama (local)**: install Ollama, run `ollama pull llama3.2:3b`, and keep Ollama running. Select Local Ollama in the sidebar.
-- **Groq (cloud)**: obtain an API key from [Groq](https://console.groq.com), set `GROQ_API_KEY`, and select Groq cloud in the sidebar. Questions, retrieved excerpts and recent conversation context are sent to Groq when selected.
+- **Groq (cloud):** obtain an API key from [Groq](https://console.groq.com), set `GROQ_API_KEY`, and select Groq cloud. Questions, excerpts, and recent conversation are sent to Groq.
+- **Ollama (local):** install Ollama, run `ollama pull llama3.2:3b`, keep Ollama running, and select Local Ollama.
 
-The app does not automatically switch providers. If a configured model is retired or unavailable, set `GROQ_MODEL` or `OLLAMA_MODEL` to an available model.
+If a provider model becomes unavailable, set `GROQ_MODEL` or `OLLAMA_MODEL` to an available model.
+
+### Deploy on Streamlit Community Cloud
+
+1. Sign in to [Streamlit Community Cloud](https://share.streamlit.io/) using GitHub.
+2. Choose this repository, the `main` branch, and `app/main.py` as the entrypoint.
+3. Select Python 3.12 in Advanced settings.
+4. To enable Groq answers, add `GROQ_API_KEY = "your-key"` to the app's secrets. Evidence search also works without this setting.
+5. Deploy and share the generated `.streamlit.app` URL.
+
+Secrets belong in the cloud settings or local `.env`, which Git ignores.
 
 ## Paper libraries and citations
 
-Upload one or more text-based PDF files and press Index papers. The default library is isolated per browser session. Reloading or reconnecting after the session expires may require uploading again.
+The default library is private to a browser session. PDF uploads are limited to 25 MB each. Scanned documents need a text layer (OCR) before indexing.
 
-For a trusted single-user local installation, set `PERSIST_PAPERS=true` to reuse the on-disk Chroma library between restarts. Existing persistent libraries use `.chroma` by default. Do not enable this on public multi-user instances, since persistent mode shares its library among viewers.
+Numbered citations correspond to source excerpts beneath the answer. Verify generated claims against the original paper.
 
-Numbered citations correspond to Source excerpts beneath each answer. Review the evidence and the original paper before relying on model-generated claims. Scanned PDFs without a text layer need OCR before indexing.
+For a trusted single-user local installation, set `PERSIST_PAPERS=true` to reuse the on-disk Chroma library. Avoid shared persistent mode on public deployments.
 
-## Deploy
+If you have an existing library indexed with the original sentence-transformers backend, install `requirements-local.txt` and set `EMBEDDING_BACKEND=huggingface` to preserve the original encoder. Custom embedding models can be configured with `EMBEDDING_MODEL` after installing the optional dependencies. Reindex when changing embedding models.
 
-The included Hugging Face Spaces metadata uses Streamlit and Python 3.12. Configure `GROQ_API_KEY` using your deployment's secret settings if you want cloud generation.
-
-[Existing hosted application](https://huggingface.co/spaces/Krishrk/research-paper-assistant)
-
-## Run the regression tests
+## Testing
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-The tests use a generated PDF and deterministic embeddings, so they do not need AI credentials or a model download.
+The regression tests generate a PDF and use deterministic embeddings and a simulated text model, so they do not require API credentials or model downloads.

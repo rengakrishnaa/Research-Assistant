@@ -62,6 +62,12 @@ class RetrievalTests(unittest.TestCase):
                 self.assertTrue(vectorstore.delete_paper("Methods", session))
                 self.assertEqual(vectorstore.get_all_papers(session), [])
 
+    def test_bundled_sample_has_text_and_page_numbers(self):
+        sample = Path(__file__).resolve().parents[1] / "app" / "assets" / "sample-research-note.pdf"
+        chunks = vectorstore.load_and_split_pdf(sample, "Sample")
+        self.assertEqual({chunk.metadata["page_number"] for chunk in chunks}, {1, 2})
+        self.assertTrue(any("fictional" in chunk.page_content.lower() for chunk in chunks))
+
     def test_blank_pdf_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "blank.pdf"
