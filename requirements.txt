@@ -6,6 +6,8 @@ langchain-groq>=0.3.2,<0.4
 langgraph>=0.3.34,<0.4
 langchain-text-splitters>=0.3.8,<0.4
 pypdf>=5.4,<7
-chromadb>=1.0.20,<2
+chromadb==1.5.9
+# Chroma ONNX MiniLM uses the Tokenizers 0.x API.
+tokenizers==0.22.2
 streamlit==1.68.0
 python-dotenv>=1,<2
