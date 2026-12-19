@@ -7,7 +7,7 @@ from typing import Dict, Any
 from dotenv import load_dotenv
 
 from langgraph.func import entrypoint, task
-from langgraph.checkpoint.memory import MemorySaver
+
 
 # Import our task functions
 from app.tasks import (
@@ -67,7 +67,7 @@ def research_agent(inputs: Dict[str, Any]) -> Dict[str, Any]:
     Args (as inputs dict):
         query:      user's question string
         thread_id:  unique session identifier
-        use_local:  True = Ollama, False = HF API
+        use_local:  True = Ollama, False = Groq
     
     Returns dict:
         answer:    generated answer text
@@ -86,16 +86,10 @@ def research_agent(inputs: Dict[str, Any]) -> Dict[str, Any]:
     thread_id = inputs.get("thread_id", "default")
     use_local = inputs.get("use_local", True)
 
-    print(f"\n{'='*50}")
-    print(f"🧠 Research Agent Starting")
-    print(f"   Query: {query[:60]}")
-    print(f"   Thread: {thread_id}")
-    print(f"{'='*50}")
 
     # ── Step 1: Load session history ──
     # Get past Q&As so agent has conversation context
     history = get_session_history(thread_id)
-    print(f"\n📚 Loaded {len(history)} past Q&As from memory")
 
     # ── Step 2: Retrieve ──
     # .result() blocks until the task completes
@@ -133,8 +127,6 @@ def research_agent(inputs: Dict[str, Any]) -> Dict[str, Any]:
         sources=result["sources"]
     )
 
-    print(f"\n✅ Agent complete!")
-    print(f"{'='*50}\n")
 
     return {
         "answer": result["answer"],

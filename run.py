@@ -1,7 +1,11 @@
-# run.py
+"""Run the Streamlit application from the repository root."""
+from pathlib import Path
+import subprocess
 import sys
-import os
 
-# Add root folder to path so 'app' module is found
-root = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, root)
+if __name__ == "__main__":
+    root = Path(__file__).resolve().parent
+    raise SystemExit(subprocess.call(
+        [sys.executable, "-m", "streamlit", "run", str(root / "app" / "main.py"), *sys.argv[1:]],
+        cwd=root,
+    ))

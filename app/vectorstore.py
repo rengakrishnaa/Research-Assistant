@@ -1,308 +1,109 @@
-# app/vectorstore.py
-
+"""PDF indexing and retrieval."""
 import os
-os.environ["ANONYMIZED_TELEMETRY"] = "False"
+from pathlib import Path
+from threading import RLock
+from uuid import uuid4
 
-from typing import List, Dict, Any
-from dotenv import load_dotenv
+os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 
+from langchain_chroma import Chroma
+from langchain_core.embeddings import Embeddings
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_chroma import Chroma
-from langchain_core.documents import Document
 
 from app.models import get_embeddings
 
-load_dotenv()
-
-# Where ChromaDB saves its data on disk
-# This folder persists between app restarts
-CHROMA_PATH = ".chroma"
-
-# Name of our collection inside ChromaDB
-# Think of it like a table name in a database
+CHROMA_PATH = os.getenv("CHROMA_PATH", str(Path(__file__).resolve().parents[1] / ".chroma"))
 COLLECTION_NAME = "research_papers"
+_write_lock = RLock()
 
 
-def get_vectorstore():
-    """
-    Returns our ChromaDB vector store.
-    
-    If it already exists on disk → loads it
-    If it doesn't exist yet → creates it fresh
-    
-    This is called by multiple functions so we
-    keep it as a separate helper.
-    """
-    embeddings = get_embeddings()
+class LazyEmbeddings(Embeddings):
+    def embed_documents(self, texts):
+        return get_embeddings().embed_documents(texts)
 
-    vectorstore = Chroma(
-        collection_name=COLLECTION_NAME,
-        embedding_function=embeddings,
-        persist_directory=CHROMA_PATH,
-        # persist_directory → save to disk so data
-        # survives app restarts
-    )
-    return vectorstore
+    def embed_query(self, text):
+        return get_embeddings().embed_query(text)
 
 
-def load_and_split_pdf(pdf_path: str, paper_name: str) -> List[Document]:
-    """
-    Step 1 + 2 of ingestion pipeline.
-    Loads a PDF and splits it into chunks.
-    
-    Args:
-        pdf_path: full path to the PDF file
-                  e.g. "data/papers/attention.pdf"
-        paper_name: clean name for the paper
-                    e.g. "Attention Is All You Need"
-    
-    Returns:
-        List of Document objects
-        Each Document has:
-          .page_content → the text chunk
-          .metadata     → paper name, page number etc.
-    
-    What is List[Document]?
-    → Just a Python list where every item
-      is a LangChain Document object.
-      Document is like a container holding
-      text + metadata together.
-    """
+def get_vectorstore(session_id=None):
+    """Provide an isolated ephemeral library, or the persistent local library."""
+    name = COLLECTION_NAME
+    options = {"persist_directory": CHROMA_PATH}
+    if session_id:
+        name = f"session_{session_id}"
+        options = {}
+    return Chroma(collection_name=name, embedding_function=LazyEmbeddings(), **options)
 
-    print(f" Loading PDF: {paper_name}")
 
-    # PyPDFLoader reads the PDF page by page
-    loader = PyPDFLoader(pdf_path)
-    pages = loader.load()
-    # pages is a list of Documents, one per page
-    # each page has page_content and metadata
-
-    print(f"   → Loaded {len(pages)} pages")
-
-    # RecursiveCharacterTextSplitter splits text into chunks
-    # It tries to split at paragraphs first, then sentences,
-    # then words — to keep chunks meaningful
+def load_and_split_pdf(pdf_path, paper_name):
+    pages = PyPDFLoader(str(pdf_path)).load()
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=512,
-        # chunk_size → max characters per chunk
-        # 512 chars ≈ ~128 tokens ≈ a good paragraph
-
-        chunk_overlap=50,
-        # chunk_overlap → how many chars are shared
-        # between consecutive chunks
-        # prevents ideas being cut off at boundaries
-
-        length_function=len,
-        # how to measure chunk size (by character count)
-
+        chunk_size=900, chunk_overlap=120,
         separators=["\n\n", "\n", ". ", " ", ""],
-        # Try splitting at double newline first (paragraphs)
-        # then single newline, then sentences, then words
     )
-
-    # Split all pages into chunks
-    chunks = splitter.split_documents(pages)
-
-    print(f"   → Split into {len(chunks)} chunks")
-
-    # Now add our custom metadata to every chunk
-    # The loader already adds "page" to metadata
-    # We add paper_name and chunk_index
-    for i, chunk in enumerate(chunks):
-        chunk.metadata["paper_name"] = paper_name
-        chunk.metadata["chunk_index"] = i
-        chunk.metadata["total_chunks"] = len(chunks)
-        # Clean up page number — PyPDF uses 0-based index
-        # so we add 1 to make it human readable
-        chunk.metadata["page_number"] = chunk.metadata.get("page", 0) + 1
-
+    chunks = splitter.split_documents(page for page in pages if page.page_content.strip())
+    for index, chunk in enumerate(chunks):
+        chunk.metadata = {
+            "paper_name": paper_name,
+            "page_number": chunk.metadata.get("page", 0) + 1,
+            "chunk_index": index,
+            "total_chunks": len(chunks),
+            "total_pages": len(pages),
+        }
     return chunks
 
 
-def ingest_paper(pdf_path: str, paper_name: str) -> Dict[str, Any]:
-    """
-    Full ingestion pipeline for one paper.
-    Loads → Splits → Embeds → Stores in ChromaDB.
-    
-    Args:
-        pdf_path: path to PDF file
-        paper_name: human readable name for the paper
-    
-    Returns:
-        A dictionary with ingestion results:
-        {
-            "success": True,
-            "paper_name": "...",
-            "chunks_stored": 42,
-            "pages": 15
-        }
-    
-    What is Dict[str, Any]?
-    → A Python dictionary where:
-      keys are always strings ("success", "chunks_stored")
-      values can be anything (bool, int, str...)
-      It's just a type hint to help us understand
-      what this function returns.
-    """
-
+def ingest_paper(pdf_path, paper_name, session_id=None):
+    """Index a paper once, rolling back any partially inserted chunks on failure."""
+    paper_name = paper_name.strip()
+    if not paper_name:
+        return {"success": False, "error": "Enter a paper name."}
     try:
-        # Step 1 + 2: Load PDF and split into chunks
         chunks = load_and_split_pdf(pdf_path, paper_name)
-
         if not chunks:
-            return {
-                "success": False,
-                "error": "No text could be extracted from PDF"
-            }
-
-        # Step 3 + 4: Embed chunks and store in ChromaDB
-        print(f"   → Storing {len(chunks)} chunks in ChromaDB...")
-
-        vectorstore = get_vectorstore()
-
-        # add_documents does two things automatically:
-        # 1. Converts each chunk's text to a vector using embeddings
-        # 2. Stores vector + text + metadata in ChromaDB
-        vectorstore.add_documents(chunks)
-
-        print(f" Successfully ingested: {paper_name}")
-
+            return {"success": False, "error": "No extractable text. Use a text-based PDF or apply OCR first."}
+        vectorstore = get_vectorstore(session_id)
+        with _write_lock:
+            if vectorstore.get(where={"paper_name": paper_name}, include=[])["ids"]:
+                return {"success": False, "error": "A paper with this name already exists. Choose another name or remove the original."}
+            ids = [str(uuid4()) for _ in chunks]
+            try:
+                vectorstore.add_documents(chunks, ids=ids)
+            except Exception:
+                inserted = vectorstore.get(ids=ids, include=[])["ids"]
+                if inserted:
+                    vectorstore.delete(ids=inserted)
+                raise
         return {
-            "success": True,
-            "paper_name": paper_name,
-            "chunks_stored": len(chunks),
-            "pages": chunks[-1].metadata.get("page_number", 0)
+            "success": True, "paper_name": paper_name,
+            "chunks_stored": len(chunks), "pages": chunks[0].metadata["total_pages"],
         }
-
-    except Exception as e:
-        print(f" Error ingesting {paper_name}: {e}")
-        return {
-            "success": False,
-            "paper_name": paper_name,
-            "error": str(e)
-        }
+    except Exception:
+        import logging
+        logging.exception("PDF ingestion failed")
+        return {"success": False, "error": "Could not index this PDF. Check that it is readable, unencrypted, and that the embedding model is available."}
 
 
-def search_papers(query: str, top_k: int = 5) -> List[Document]:
-    """
-    Search ChromaDB for chunks relevant to the query.
-    
-    This is the RETRIEVAL step in RAG.
-    
-    Args:
-        query: the user's question
-               e.g. "What is multi-head attention?"
-        top_k: how many chunks to return
-               5 is a good balance — enough context,
-               not too much noise
-    
-    Returns:
-        List of the most relevant Document chunks
-    
-    How does similarity search work?
-    1. query text → embedding model → query vector
-    2. Compare query vector to ALL stored chunk vectors
-    3. Return top_k chunks with highest similarity score
-    """
-
-    vectorstore = get_vectorstore()
-
-    # similarity_search finds the most relevant chunks
-    results = vectorstore.similarity_search(
-        query=query,
-        k=top_k,
-    )
-
-    print(f"🔍 Found {len(results)} relevant chunks for: '{query[:50]}...'")
-    return results
+def search_papers(query, top_k=5, session_id=None, paper_name=None):
+    options = {"filter": {"paper_name": paper_name}} if paper_name else {}
+    return get_vectorstore(session_id).similarity_search(query, k=top_k, **options)
 
 
-def search_papers_with_scores(
-    query: str,
-    top_k: int = 5
-) -> List[tuple]:
-    """
-    Same as search_papers but also returns similarity scores.
-    
-    Returns:
-        List of (Document, score) tuples
-        score is between 0 and 1
-        higher score = more relevant
-    
-    What is List[tuple]?
-    → A list where each item is a tuple (pair)
-      like: [(Document, 0.92), (Document, 0.87), ...]
-    
-    We use this for reranking in Phase 2.
-    """
-
-    vectorstore = get_vectorstore()
-
-    results = vectorstore.similarity_search_with_score(
-        query=query,
-        k=top_k,
-    )
-
-    return results
+def search_papers_with_scores(query, top_k=5, session_id=None):
+    return get_vectorstore(session_id).similarity_search_with_score(query, k=top_k)
 
 
-def get_all_papers() -> List[str]:
-    """
-    Returns a list of all unique paper names in ChromaDB.
-    Used to show user which papers are already uploaded.
-    """
-
-    vectorstore = get_vectorstore()
-
-    # Get the raw ChromaDB collection
-    collection = vectorstore._collection
-    
-    # Fetch all metadata from the collection
-    results = collection.get()
-
-    if not results["metadatas"]:
-        return []
-
-    # Extract unique paper names from metadata
-    # We use a set() to automatically remove duplicates
-    paper_names = set()
-    for metadata in results["metadatas"]:
-        if "paper_name" in metadata:
-            paper_names.add(metadata["paper_name"])
-
-    return list(paper_names)
+def get_all_papers(session_id=None):
+    metadata = get_vectorstore(session_id).get(include=["metadatas"])["metadatas"] or []
+    return sorted({item["paper_name"] for item in metadata if item and "paper_name" in item})
 
 
-def delete_paper(paper_name: str) -> bool:
-    """
-    Deletes all chunks of a specific paper from ChromaDB.
-    Useful when user wants to remove a paper.
-    
-    Returns True if successful, False if error.
-    """
-
-    try:
-        vectorstore = get_vectorstore()
-        collection = vectorstore._collection
-
-        # Find all chunk IDs that belong to this paper
-        results = collection.get(
-            where={"paper_name": paper_name}
-            # where → filter by metadata field
-            # only get chunks where paper_name matches
-        )
-
-        if not results["ids"]:
-            print(f" No chunks found for paper: {paper_name}")
+def delete_paper(paper_name, session_id=None):
+    with _write_lock:
+        vectorstore = get_vectorstore(session_id)
+        ids = vectorstore.get(where={"paper_name": paper_name}, include=[])["ids"]
+        if not ids:
             return False
-
-        # Delete all those chunks by their IDs
-        collection.delete(ids=results["ids"])
-        print(f" Deleted paper: {paper_name} "
-              f"({len(results['ids'])} chunks removed)")
+        vectorstore.delete(ids=ids)
         return True
-
-    except Exception as e:
-        print(f" Error deleting {paper_name}: {e}")
-        return False

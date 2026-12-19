@@ -80,8 +80,6 @@ def save_qa_to_memory(
         }
     )
 
-    print(f"💾 Saved Q&A #{qa_index} to memory "
-          f"(session: {thread_id})")
 
 
 def get_session_history(thread_id: str) -> List[Dict]:
@@ -96,8 +94,6 @@ def get_session_history(thread_id: str) -> List[Dict]:
     if thread_id in _session_memory:
         history = _session_memory[thread_id]
         if history:
-            print(f"📚 Loaded {len(history)} Q&As "
-                  f"from memory (session: {thread_id})")
             return history
 
     # Fallback: try InMemoryStore
@@ -127,7 +123,7 @@ def get_session_history(thread_id: str) -> List[Dict]:
             return history
 
     except Exception as e:
-        print(f"⚠️ Could not load from store: {e}")
+        pass
 
     return []
     # Return empty list if nothing found
@@ -145,7 +141,6 @@ def save_paper_summary(paper_name: str, summary: str) -> None:
         paper_name,
         {"summary": summary, "paper_name": paper_name}
     )
-    print(f"💾 Saved summary for: {paper_name}")
 
 
 def get_paper_summary(paper_name: str) -> str:
